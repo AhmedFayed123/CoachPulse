@@ -182,7 +182,7 @@ public class CoachController : ControllerBase
         if (!string.IsNullOrWhiteSpace(search))
         {
             var searchTerm = search.Trim();
-            query = query.Where(x => x.User!.Email.Contains(searchTerm) || (x.Goals != null && x.Goals.Contains(searchTerm)));
+            query = query.Where(x => x.User!.Email.Contains(searchTerm) || (x.User!.Name != null && x.User!.Name.Contains(searchTerm)) || (x.Goals != null && x.Goals.Contains(searchTerm)));
         }
 
         if (!string.IsNullOrWhiteSpace(status))

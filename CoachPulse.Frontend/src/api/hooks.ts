@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { HubConnectionBuilder, LogLevel } from '@microsoft/signalr'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { accessToken, apiFetch, apiPost, endpoints, HUB_BASE } from './client'
+import { accessToken, apiFetch, apiPost, endpoints, getValidAccessToken, HUB_BASE } from './client'
 import type { Client, ClientsPage, Conversation, ConversationsPage, DashboardSummary, Payment, PaymentsPage, Profile, Schema, SendMessageRequest } from './types'
 
 export const queryKeys = {
@@ -20,8 +20,8 @@ export function useDashboard() {
 export function useClients(page = 1, pageSize = 20) {
   return useQuery({ queryKey: [...queryKeys.clients, page, pageSize], queryFn: () => apiFetch<ClientsPage>(`${endpoints.clients}?page=${page}&pageSize=${pageSize}`), staleTime: 0 })
 }
-export function useConversations(page = 1, pageSize = 20) {
-  return useQuery({ queryKey: [...queryKeys.conversations, page, pageSize], queryFn: () => apiFetch<ConversationsPage>(`${endpoints.conversations}?page=${page}&pageSize=${pageSize}`) })
+export function useConversations(page = 1, pageSize = 20, search = '', unread = false) {
+  return useQuery({ queryKey: [...queryKeys.conversations, page, pageSize, search, unread], queryFn: () => apiFetch<ConversationsPage>(`${endpoints.conversations}?page=${page}&pageSize=${pageSize}&search=${encodeURIComponent(search)}&unread=${unread}`) })
 }
 export function usePayments(page = 1, pageSize = 20) {
   return useQuery({ queryKey: [...queryKeys.payments, page, pageSize], queryFn: () => apiFetch<PaymentsPage>(`${endpoints.payments}?page=${page}&pageSize=${pageSize}`) })
@@ -65,12 +65,12 @@ export function useChatConversation(clientId: string | null) {
   const [isTyping, setIsTyping] = useState(false)
   const [partnerOnline, setPartnerOnline] = useState<boolean | null>(null)
   const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'reconnecting' | 'offline'>('connecting')
-  const messages = useQuery({ queryKey, queryFn: () => apiFetch<unknown>(`/messages/${clientId}?limit=100`), enabled: Boolean(clientId) })
+  const messages = useQuery({ queryKey, queryFn: () => apiFetch<unknown>(`/messages/${clientId}?limit=100`), enabled: Boolean(clientId), refetchInterval: 5000, refetchIntervalInBackground: false })
   useEffect(() => {
     if (!clientId || !accessToken()) { setConnectionStatus('offline'); return }
     setConnectionStatus('connecting')
     const connection = new HubConnectionBuilder()
-      .withUrl(`${HUB_BASE}/hubs/chat`, { accessTokenFactory: () => accessToken() || '' })
+      .withUrl(`${HUB_BASE}/hubs/chat`, { accessTokenFactory: async () => await getValidAccessToken() || '' })
       .withAutomaticReconnect()
       .configureLogging(LogLevel.Warning)
       .build()
@@ -88,12 +88,34 @@ export function useChatConversation(clientId: string | null) {
       if (payload && typeof payload === 'object' && 'isOnline' in payload && 'userId' in payload && payload.userId === clientId && typeof payload.isOnline === 'boolean') setPartnerOnline(payload.isOnline)
     })
     let active = true
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    const scheduleRetry = () => {
+      if (!active || retryTimer) return
+      retryTimer = setTimeout(() => { retryTimer = undefined; void start() }, 5000)
+    }
+    const start = async () => {
+      if (!active) return
+      try {
+        await connection.start()
+        if (!active) { await connection.stop(); return }
+        await connection.invoke('JoinConversation', clientId)
+        if (active) setConnectionStatus('connected')
+      } catch {
+        if (active) setConnectionStatus('offline')
+        scheduleRetry()
+      }
+    }
     connectionRef.current = connection
-    void connection.start().then(() => { if (active) { setConnectionStatus('connected'); return connection.invoke('JoinConversation', clientId) } }).catch(() => { if (active) setConnectionStatus('offline') })
     connection.onreconnecting(() => setConnectionStatus('reconnecting'))
-    connection.onreconnected(() => { setConnectionStatus('connected'); void connection.invoke('JoinConversation', clientId).catch(() => undefined) })
-    connection.onclose(() => setConnectionStatus('offline'))
-    return () => { active = false; if (typingTimer) clearTimeout(typingTimer); connectionRef.current = null; void connection.stop() }
+    connection.onreconnected(() => {
+      void connection.invoke('JoinConversation', clientId).then(() => setConnectionStatus('connected')).catch(async () => {
+        setConnectionStatus('offline')
+        await connection.stop()
+      })
+    })
+    connection.onclose(() => { setConnectionStatus('offline'); scheduleRetry() })
+    void start()
+    return () => { active = false; if (typingTimer) clearTimeout(typingTimer); if (retryTimer) clearTimeout(retryTimer); connectionRef.current = null; void connection.stop() }
   }, [cache, clientId, queryKey])
   const sendTyping = useCallback(() => { if (clientId) void connectionRef.current?.invoke('Typing', clientId).catch(() => undefined) }, [clientId])
   return { ...messages, isTyping, partnerOnline, connectionStatus, sendTyping }

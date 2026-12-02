@@ -30,17 +30,50 @@ public sealed class ChatEndpointsController(CoachPulseDbContext db, ChatMessageS
 
     [HttpGet("conversations")]
     [ProducesResponseType(typeof(PagedResult<ConversationListItem>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> Conversations([FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
+    public async Task<IActionResult> Conversations([FromQuery] int page = 1, [FromQuery] int pageSize = 20, [FromQuery] string? search = null, [FromQuery] bool unread = false, CancellationToken ct = default)
     {
         if (!Identity(out var me, out var tenant, out var role)) return Unauthorized(); if (page < 1 || pageSize is < 1 or > 100) return UnprocessableEntity("page must be at least 1 and pageSize must be between 1 and 100.");
-        var clients = role == "Client"
-            ? await db.Clients.AsNoTracking().Where(c=>c.TenantId==tenant&&c.UserId==me&&c.CoachId!=null).Select(c=>new ConversationParticipant(c.CoachId!.Value, c.Coach!.Name??c.Coach.Email, null)).ToListAsync(ct)
-            : await db.Clients.AsNoTracking().Where(c=>c.TenantId==tenant&&(role=="TenantOwner"||c.CoachId==me)).Select(c=>new ConversationParticipant(c.UserId, c.User.Name??c.User.Email, c.CoachId)).ToListAsync(ct);
-        var totalCount = clients.Count;
-        clients = clients.Skip((page - 1) * pageSize).Take(pageSize).ToList();
-        var ids = clients.Select(c => c.UserId).ToArray();
+        // Keep this query in scalar projections until after sorting/paging. Projecting a record
+        // and then reading its properties inside another EF query caused PostgreSQL translation
+        // to fail, returning HTTP 500 for the entire inbox.
+        var participantQuery = role == "Client"
+            ? db.Clients.AsNoTracking()
+                .Where(c => c.TenantId == tenant && c.UserId == me && c.CoachId != null)
+                .Select(c => new { UserId = c.CoachId!.Value, Name = c.Coach!.Name ?? c.Coach.Email, CoachId = (Guid?)null })
+            : db.Clients.AsNoTracking()
+                .Where(c => c.TenantId == tenant && (role == "TenantOwner" || c.CoachId == me))
+                .Select(c => new { UserId = c.UserId, Name = c.User.Name ?? c.User.Email, CoachId = c.CoachId });
+        if (unread)
+        {
+            participantQuery = participantQuery.Where(client => db.Messages.Any(message => message.TenantId == tenant &&
+                message.SenderId == client.UserId && message.ReceiverId == me && !message.IsRead && !message.IsDeleted));
+        }
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var searchTerm = search.Trim();
+            participantQuery = participantQuery.Where(client => client.Name.Contains(searchTerm));
+        }
+        var totalCount = await participantQuery.CountAsync(ct);
+        var clients = await participantQuery
+            .Select(client => new
+            {
+                client.UserId,
+                client.Name,
+                client.CoachId,
+                LastMessageAt = db.Messages.Where(message => message.TenantId == tenant &&
+                    ((message.SenderId == me && message.ReceiverId == client.UserId) ||
+                     (message.SenderId == client.UserId && message.ReceiverId == me)))
+                    .Max(message => (DateTime?)message.Timestamp)
+            })
+            .OrderByDescending(client => client.LastMessageAt)
+            .ThenBy(client => client.Name)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync(ct);
+        var participants = clients.Select(c => new ConversationParticipant(c.UserId, c.Name, c.CoachId)).ToArray();
+        var ids = participants.Select(c => c.UserId).ToArray();
         var all = await db.Messages.AsNoTracking().Where(m => m.TenantId == tenant && ((m.SenderId == me && ids.Contains(m.ReceiverId)) || (ids.Contains(m.SenderId) && m.ReceiverId == me))).OrderByDescending(m => m.Timestamp).ToListAsync(ct);
-        var rows = clients.Select(c =>
+        var rows = participants.Select(c =>
         {
             var conversation = all.Where(m => (m.SenderId == me && m.ReceiverId == c.UserId) || (m.SenderId == c.UserId && m.ReceiverId == me)).ToArray();
             var last = conversation.FirstOrDefault();
@@ -143,7 +176,7 @@ public sealed class ChatEndpointsController(CoachPulseDbContext db, ChatMessageS
     [HttpPut("my/messages/{otherUserId:guid}/read")]
     [Authorize(Policy = "ClientOnly")]
     public Task<IActionResult> ReadClientConversation(Guid otherUserId, [FromBody] ReadMessageRequest req, CancellationToken ct) => MarkRead(otherUserId, req, ct, true);
-    private async Task<IActionResult> MarkRead(Guid clientUser,ReadMessageRequest req,CancellationToken ct,bool clientMode=false){if(!Identity(out var me,out var tenant,out var role))return Unauthorized();if(role=="TenantOwner")return Forbid();if(!await CanAccessConversation(me,tenant,role,clientUser))return NotFound();var last=await db.Messages.FirstOrDefaultAsync(m=>m.Id==req.LastMessageId&&m.TenantId==tenant&&((m.SenderId==me&&m.ReceiverId==clientUser)||(m.SenderId==clientUser&&m.ReceiverId==me)),ct);if(last is null)return UnprocessableEntity("messageId must belong to this conversation.");var through=last.Timestamp;var changed=await db.Messages.Where(m=>m.TenantId==tenant&&m.SenderId==clientUser&&m.ReceiverId==me&&!m.IsRead&&m.Timestamp<=through).ToListAsync(ct);foreach(var m in changed){m.IsRead=true;m.ReadAt=DateTime.UtcNow;}await db.SaveChangesAsync(ct);await chatHub.Clients.Group(ChatMessageService.Group(me,clientUser)).SendAsync("MessageRead",new{conversationId=clientUser,lastMessageId=last.Id,readerId=me},ct);await SendUnread(me,tenant,ct);return NoContent();}
+    private async Task<IActionResult> MarkRead(Guid clientUser,ReadMessageRequest req,CancellationToken ct,bool clientMode=false){if(!Identity(out var me,out var tenant,out var role))return Unauthorized();if(!await CanAccessConversation(me,tenant,role,clientUser))return NotFound();var last=await db.Messages.FirstOrDefaultAsync(m=>m.Id==req.LastMessageId&&m.TenantId==tenant&&((m.SenderId==me&&m.ReceiverId==clientUser)||(m.SenderId==clientUser&&m.ReceiverId==me)),ct);if(last is null)return UnprocessableEntity("messageId must belong to this conversation.");var through=last.Timestamp;var changed=await db.Messages.Where(m=>m.TenantId==tenant&&m.SenderId==clientUser&&m.ReceiverId==me&&!m.IsRead&&m.Timestamp<=through).ToListAsync(ct);foreach(var m in changed){m.IsRead=true;m.ReadAt=DateTime.UtcNow;}await db.SaveChangesAsync(ct);await chatHub.Clients.Group(ChatMessageService.Group(me,clientUser)).SendAsync("MessageRead",new{conversationId=clientUser,lastMessageId=last.Id,readerId=me},ct);await SendUnread(me,tenant,ct);return NoContent();}
 
     [HttpDelete("messages/{messageId:guid}")]
     public async Task<IActionResult> Delete(Guid messageId,CancellationToken ct){if(!Identity(out var me,out var tenant,out _))return Unauthorized();var m=await db.Messages.FirstOrDefaultAsync(x=>x.Id==messageId&&x.TenantId==tenant&&x.SenderId==me,ct);if(m is null)return NotFound();m.IsDeleted=true;m.Content="";await db.SaveChangesAsync(ct);await chatHub.Clients.Group(ChatMessageService.Group(m.SenderId,m.ReceiverId)).SendAsync("ReceiveMessage",new{messageId=m.Id,senderId=m.SenderId,receiverId=m.ReceiverId,content="تم حذف الرسالة",deleted=true},ct);await SendUnread(m.ReceiverId,tenant,ct);return NoContent();}

@@ -79,6 +79,25 @@ async function refreshAccessToken(): Promise<string | null> {
   return refreshInFlight
 }
 
+/** Return a token that will remain valid long enough for a SignalR negotiation. */
+export async function getValidAccessToken(): Promise<string | null> {
+  const token = accessToken()
+  if (!token) return refreshAccessToken()
+  try {
+    const payload = token.split('.')[1]
+    if (!payload) return token
+    const normalized = payload.replace(/-/g, '+').replace(/_/g, '/')
+    const claims = JSON.parse(atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '='))) as { exp?: unknown }
+    if (typeof claims.exp !== 'number') return token
+    const expiresAt = claims.exp * 1000
+    if (expiresAt > Date.now() + 60_000) return token
+    const replacement = await refreshAccessToken()
+    return replacement ?? (expiresAt > Date.now() ? token : null)
+  } catch {
+    return token
+  }
+}
+
 async function execute<T>(path: string, options: RequestOptions, allowRefresh: boolean): Promise<T> {
   const { idempotencyKey, ...init } = options
   const headers = new Headers(init.headers)

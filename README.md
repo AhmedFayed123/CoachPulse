@@ -1,6 +1,6 @@
 # CoachPulse
 
-CoachPulse is a multi-tenant coaching platform for client onboarding, training and meal plans, subscriptions, payments, check-ins, messaging, notifications, and AI-assisted program drafts.
+CoachPulse is a multi-tenant coaching platform that brings client management, training, nutrition, billing, and communication into one workspace. Clubs manage their teams and services, coaches support assigned clients, and clients follow their plans and share progress from a single account.
 
 
 ## Screenshots
@@ -13,12 +13,32 @@ CoachPulse is a multi-tenant coaching platform for client onboarding, training a
 |---|---|
 | <img src="docs/screenshots/auth-login.png" width="300" alt="CoachPulse sign-in"> | <img src="docs/screenshots/tenant-owner.png" width="300" alt="Tenant Owner workspace"> |
 
-## Features by role
+## Contents
 
-- **Client:** profile and onboarding, current program and meal plan, workout and check-in logs, subscription and payment history, invoices, chat, and notifications.
-- **CoachStaff:** assigned clients, programs, check-in reviews, workouts/adherence, chat, AI drafts, and client subscriptions where authorized.
-- **TenantOwner:** tenant settings, coach team, clients and invitations, plans, subscriptions, payments, analytics, audit history, AI usage, and branding.
-- **SuperAdmin:** tenant lifecycle and aggregate usage, public exercise catalog, platform audit and webhook event review.
+- [Workspaces and capabilities](#workspaces-and-capabilities)
+- [Architecture](#architecture)
+- [Technology](#technology)
+- [Repository layout](#repository-layout)
+- [Run with Docker Compose](#run-with-docker-compose)
+- [Local development](#local-development-without-docker)
+- [Configuration reference](#configuration-reference)
+- [Checks](#checks-and-tests)
+- [Payments, AI, and email](#payments-ai-and-email)
+- [Security and operations](#security-and-operations)
+- [Troubleshooting](#troubleshooting)
+- [Project documentation](#project-documentation)
+- [License](#license)
+
+## Workspaces and capabilities
+
+| Role | Main responsibilities |
+|---|---|
+| **Client** | Complete onboarding, follow assigned training and meal plans, record workouts and check-ins, review subscriptions and invoices, message the coaching team, and manage notifications. |
+| **CoachStaff** | Support assigned clients, prepare training and meal plans, review check-ins and workout activity, message clients, and use AI-assisted drafts where enabled. |
+| **TenantOwner** | Manage club settings, staff and client access, invitations, plans, subscriptions, payments, analytics, audit history, and AI usage. |
+| **SuperAdmin** | Review workspace requests, manage tenant lifecycle, inspect platform usage, curate the shared exercise catalog, and review audit and webhook events. |
+
+Each request is authorized by the API for the signed-in user and tenant. The frontend hides unavailable actions for convenience; server-side authorization remains the source of access control.
 
 ## Architecture
 
@@ -37,6 +57,8 @@ flowchart LR
 ```
 
 The browser uses the same origin for REST and SignalR. Caddy routes `/api/*`, `/hubs/*`, `/healthz`, `/readyz`, and `/hangfire*` to the API and all other paths to the SPA. PostgreSQL and the Python service are on an internal network. The API alone bridges that network to the public proxy network.
+
+In the development Compose stack, the proxy is the browser entry point. The API, web server, database, and AI service are not published as separate browser-facing services. PostgreSQL is bound to loopback for local tooling; production Compose removes its host-published port.
 
 ## Technology
 
@@ -58,7 +80,7 @@ The browser uses the same origin for REST and SignalR. Caddy routes `/api/*`, `/
 | `CoachPulse.AI/` | Internal FastAPI service, model training, pytest tests |
 | `docs/` | OpenAPI, integration audit, runbooks, security and provider setup |
 
-## Quick start with Docker Compose
+## Run with Docker Compose
 
 1. Copy `.env.example` to `.env` and fill the required values. Generate `JWT_KEY` and `INTERNAL_API_KEY` independently with at least 32 random bytes. Set `SUPERADMIN_EMAIL` and a unique `SUPERADMIN_PASSWORD` (16+ characters with uppercase, lowercase, number, and symbol). `.env` is ignored by Git.
 2. Start the development stack:
@@ -172,13 +194,13 @@ npm run build
 npm run test:e2e
 ```
 
-Latest local verification (2026-10-18): .NET build passed and 114 tests passed; frontend typecheck, lint, and build passed; Python pytest passed 6 tests; Playwright passed 2/2 against Compose, including the authenticated SignalR chat journey. The Compose stack was reachable at `http://127.0.0.1:8088` because port 8080 was occupied; `/healthz` and `/readyz` returned 200. These results cover the recorded flows, not every route or security edge case. See [INTEGRATION_NOTES.md](INTEGRATION_NOTES.md) for detail.
+Run the checks relevant to the code you changed before opening a pull request. The Playwright suite needs the application stack and its test configuration running. A passing build or test suite does not replace production configuration review; see [INTEGRATION_NOTES.md](INTEGRATION_NOTES.md) for recorded integration details.
 
-## Paymob
+## Payments, AI, and email
+
+### Paymob
 
 Use Sandbox credentials for development and configure the dashboard's return and notification URLs. The frontend redirects to hosted Unified Checkout and polls payment status; return-page query parameters are never proof of payment. A verified webhook is the source of truth. For local webhook delivery expose the API with ngrok or Cloudflare Tunnel and update both the dashboard and `PAYMOB_NOTIFICATION_URL`. See [docs/PAYMOB.md](docs/PAYMOB.md).
-
-## AI and email
 
 The internal FastAPI service is not published to the host. `LLM_PROVIDER=mock` uses a deterministic development fake and emits a warning; generated content is not a production model result. Set an approved provider and secret only in the runtime environment. The churn model artifact is trained from documented synthetic examples; its metrics are not production performance claims. Email defaults to development logging; SMTP is configured separately.
 
@@ -213,6 +235,15 @@ For restore, stop API writes, restore into the intended database, then restore t
 - Add automated host/public network probes for the private AI container; Compose currently publishes no AI port.
 - Expand the passing multi-user Playwright journey into route-specific authorization, tenant-isolation, rate-limit, and failure-path tests.
 - Maintain dependency scanning in CI and close the remaining security verification items in `SECURITY_REVIEW.md`.
+
+## Project documentation
+
+- [API overview](docs/API.md) and [OpenAPI schema](docs/swagger.json)
+- [Integration notes](INTEGRATION_NOTES.md) and [API integration audit](docs/API_INTEGRATION_AUDIT.md)
+- [Runbook](docs/RUNBOOK.md) and [security guide](docs/SECURITY.md)
+- [Paymob setup](docs/PAYMOB.md)
+- [Frontend route inventory](docs/FRONTEND_ROUTE_INVENTORY.md), [consistency audit](docs/FRONTEND_CONSISTENCY_AUDIT.md), and [design specification](docs/FRONTEND_DESIGN_SPEC.md)
+- [Security review](SECURITY_REVIEW.md)
 
 ## License
 
