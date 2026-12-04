@@ -24,8 +24,10 @@ public sealed class SubscriptionsController(CoachPulseDbContext db, ISubscriptio
         if (!TryIdentity(out var tenant, out var user, out _)) return Unauthorized();
         var clientId = await db.Clients.Where(x => x.TenantId == tenant && x.UserId == user).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
         if (clientId is null) return NotFound();
-        var sub = await db.Subscriptions.AsNoTracking().Include(x => x.Plan).Where(x => x.ClientId == clientId && x.TenantId == tenant && x.Status == SubscriptionStatus.Active).OrderByDescending(x => x.EndDate).Select(x => View(x)).FirstOrDefaultAsync(ct);
-        return sub is null ? NotFound() : Ok(sub);
+        var sub = await db.Subscriptions.AsNoTracking().Include(x => x.Plan).Include(x => x.Client).ThenInclude(x => x.User)
+            .Where(x => x.ClientId == clientId && x.TenantId == tenant && x.Status == SubscriptionStatus.Active)
+            .OrderByDescending(x => x.EndDate).FirstOrDefaultAsync(ct);
+        return sub is null ? NotFound() : Ok(View(sub));
     }
 
     [HttpGet("api/my/subscriptions"), Authorize(Policy="ClientOnly")]
@@ -34,7 +36,9 @@ public sealed class SubscriptionsController(CoachPulseDbContext db, ISubscriptio
         if (!TryIdentity(out var tenant, out var user, out _)) return Unauthorized();
         var clientId = await db.Clients.Where(x => x.TenantId == tenant && x.UserId == user).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
         if (clientId is null) return NotFound();
-        return Ok(await db.Subscriptions.AsNoTracking().Include(x => x.Plan).Where(x => x.ClientId == clientId && x.TenantId == tenant).OrderByDescending(x => x.StartDate).Select(x => View(x)).ToListAsync(ct));
+        var subscriptions = await db.Subscriptions.AsNoTracking().Include(x => x.Plan).Include(x => x.Client).ThenInclude(x => x.User)
+            .Where(x => x.ClientId == clientId && x.TenantId == tenant).OrderByDescending(x => x.StartDate).ToListAsync(ct);
+        return Ok(subscriptions.Select(View));
     }
 
     [HttpPost("api/my/subscriptions"), Authorize(Policy="ClientOnly")]
@@ -72,7 +76,8 @@ public sealed class SubscriptionsController(CoachPulseDbContext db, ISubscriptio
         if(!TryIdentity(out var tenant,out var user,out var role))return Unauthorized();
         var q=db.Subscriptions.AsNoTracking().Include(x=>x.Client).ThenInclude(x=>x.User).Include(x=>x.Plan).Where(x=>x.TenantId==tenant);
         if(role==UserRole.CoachStaff) q=q.Where(x=>x.Client.CoachId==user);
-        return Ok(await q.OrderByDescending(x=>x.StartDate).Select(x=>View(x)).ToListAsync(ct));
+        var subscriptions = await q.OrderByDescending(x=>x.StartDate).ToListAsync(ct);
+        return Ok(subscriptions.Select(View));
     }
 
     [HttpGet("api/subscriptions/{id:guid}"), Authorize(Policy="CoachOnly")]
@@ -81,7 +86,7 @@ public sealed class SubscriptionsController(CoachPulseDbContext db, ISubscriptio
         if(!TryIdentity(out var tenant,out var user,out var role))return Unauthorized();
         var q=db.Subscriptions.AsNoTracking().Include(x=>x.Client).ThenInclude(x=>x.User).Include(x=>x.Plan).Where(x=>x.Id==id && x.TenantId==tenant);
         if(role==UserRole.CoachStaff)q=q.Where(x=>x.Client.CoachId==user);
-        var value=await q.Select(x=>View(x)).FirstOrDefaultAsync(ct);return value is null?NotFound():Ok(value);
+        var value=await q.FirstOrDefaultAsync(ct);return value is null?NotFound():Ok(View(value));
     }
 
     [HttpPost("api/subscriptions"), Authorize(Policy="OwnerOnly")]

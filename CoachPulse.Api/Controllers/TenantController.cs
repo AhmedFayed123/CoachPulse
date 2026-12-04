@@ -91,7 +91,11 @@ public class TenantController : ControllerBase
     {
         if (!TenantUser(out var tenantId)) return Unauthorized();
         if (!await _context.Users.IgnoreQueryFilters().AnyAsync(x => x.Id == id && x.TenantId == tenantId && x.Role == UserRole.CoachStaff && !x.IsDeleted, ct)) return NotFound();
-        return Ok(await _context.Clients.AsNoTracking().Where(x => x.TenantId == tenantId && x.CoachId == id).Select(x => new { x.Id, x.UserId, x.Status }).ToListAsync(ct));
+        return Ok(await _context.Clients.AsNoTracking()
+            .Where(x => x.TenantId == tenantId && x.CoachId == id)
+            .OrderBy(x => x.User.Name)
+            .Select(x => new { x.Id, x.UserId, Name = x.User.Name, Email = x.User.Email, x.Status })
+            .ToListAsync(ct));
     }
 
     private bool TenantUser(out Guid tenantId) => Guid.TryParse(User.FindFirst("tenantId")?.Value, out tenantId);
