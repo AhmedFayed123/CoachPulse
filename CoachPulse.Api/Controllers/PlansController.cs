@@ -51,6 +51,24 @@ public sealed class PlansController(CoachPulseDbContext db) : ControllerBase
         if (plan is null) return NotFound(); plan.IsActive = false; await db.SaveChangesAsync(ct); return NoContent();
     }
 
+    [HttpDelete("~/api/tenant/plans/{id:guid}"), Authorize(Policy = "OwnerOnly")]
+    public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
+    {
+        if (!Identity(out var tenant, out _)) return Unauthorized();
+        var plan = await db.Plans.FirstOrDefaultAsync(x => x.Id == id && x.TenantId == tenant, ct);
+        if (plan is null) return NotFound();
+        if (await db.Subscriptions.AnyAsync(x => x.TenantId == tenant && x.PlanId == id, ct))
+            return Conflict(new ProblemDetails
+            {
+                Status = 409,
+                Title = "Plan has subscription history",
+                Detail = "This plan is linked to client subscriptions and cannot be deleted. Archive it to stop new requests while preserving client records."
+            });
+        db.Plans.Remove(plan);
+        await db.SaveChangesAsync(ct);
+        return NoContent();
+    }
+
     private bool Identity(out Guid tenantId, out UserRole role)
     {
         role = default;
