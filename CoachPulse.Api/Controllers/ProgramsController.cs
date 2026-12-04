@@ -159,7 +159,7 @@ public sealed class ProgramsController(CoachPulseDbContext db, IClientAccessServ
         return q;
     }
     private async Task<object> ProgramView(CoachProgram p) => new { p.Id, p.Title, p.ClientId, p.CoachId, p.IsTemplate, p.Status, p.StartDate, p.DurationDays, p.RowVersion,
-        exercises = await db.ProgramExercises.AsNoTracking().Where(x => x.ProgramId == p.Id).OrderBy(x => x.Day).ThenBy(x => x.SortOrder)
+        exercises = await db.ProgramExercises.IgnoreQueryFilters().AsNoTracking().Where(x => x.ProgramId == p.Id).OrderBy(x => x.Day).ThenBy(x => x.SortOrder)
             .Select(x => new { x.Id, x.ExerciseId, ExerciseName = x.Exercise.Name, x.Exercise.MuscleGroup, x.Sets, x.Reps, x.RestSeconds, dayNumber = x.Day, x.SortOrder }).ToListAsync() };
     private async Task<(CoachProgram? Program, IActionResult? Error)> MutableProgram(Guid id, byte[]? rowVersion)
     {

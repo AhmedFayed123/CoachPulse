@@ -69,7 +69,8 @@ public sealed class ExercisesController(CoachPulseDbContext db) : ControllerBase
         if (ex is null) return NotFound();
         if (ex.TenantId is null && Role != "SuperAdmin") return StatusCode(403);
         if (ex.TenantId is not null && (TenantId != ex.TenantId || Role != "TenantOwner")) return NotFound();
-        if (await db.ProgramExercises.AnyAsync(x => x.ExerciseId == id)) return Conflict(new ProblemDetails { Status = 409, Title = "Exercise is in use", Detail = "Remove it from every program before deletion." });
+        // Exercises are soft-deleted, so existing programs can keep their historical exercise reference.
+        // Hiding the library entry must not make an assigned or archived program lose its exercise data.
         ex.IsDeleted = true; await db.SaveChangesAsync(); return NoContent();
     }
 
